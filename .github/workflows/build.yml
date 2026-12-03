@@ -1,0 +1,1091 @@
+# Only Speak — ही एकच फाईल आहे. GitHub मध्ये .github/workflows/build.yml म्हणून सेव्ह करा.
+# Actions मध्ये "Build APK" चालवा; संपल्यावर Artifacts मधून APK डाउनलोड करा.
+name: Build APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+
+          mkdir -p src/main/java/com/bolalikhi/app src/main/res/xml
+          cat > settings.gradle <<'BOLA_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "OnlySpeak"
+          BOLA_EOF
+          cat > build.gradle <<'BOLA_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2'
+              id 'org.jetbrains.kotlin.android' version '1.9.24'
+          }
+
+          android {
+              namespace 'com.bolalikhi.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.bolalikhi.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          BOLA_EOF
+          cat > src/main/AndroidManifest.xml <<'BOLA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.speech.RecognitionService" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/ic_btn_speak_now"
+                  android:label="Only Speak"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".BolaIme"
+                      android:exported="true"
+                      android:label="Only Speak"
+                      android:permission="android.permission.BIND_INPUT_METHOD">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.view.im"
+                          android:resource="@xml/method" />
+                  </service>
+              </application>
+          </manifest>
+          BOLA_EOF
+          cat > src/main/res/xml/method.xml <<'BOLA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+              android:settingsActivity="com.bolalikhi.app.MainActivity" />
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/MainActivity.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.BitmapDrawable
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.text.TextUtils
+          import android.view.Gravity
+          import android.view.View
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.AdapterView
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.File
+
+          fun col(s: String): Int = Color.parseColor(s)
+
+          fun roundBox(fill: Int, stroke: Int, radius: Float, strokeW: Int): GradientDrawable {
+              val g = GradientDrawable()
+              g.setColor(fill)
+              g.cornerRadius = radius
+              g.setStroke(strokeW, stroke)
+              return g
+          }
+
+          val adSchemeNames = listOf("पिवळा", "निळा", "हिरवा", "लाल", "जांभळा", "केशरी", "काळा-सोनेरी", "आकाशी", "गुलाबी", "पांढरा")
+
+          // (मागचा रंग, मजकुराचा रंग, बॉर्डर)
+          val adSchemes = listOf(
+              Triple("#FFF3C4", "#5A3A00", "#FFB300"),
+              Triple("#1565C0", "#FFFFFF", "#0D47A1"),
+              Triple("#2E7D32", "#FFFFFF", "#1B5E20"),
+              Triple("#C62828", "#FFFFFF", "#8E0000"),
+              Triple("#6A1B9A", "#FFFFFF", "#4A148C"),
+              Triple("#EF6C00", "#FFFFFF", "#BF360C"),
+              Triple("#212121", "#FFD54F", "#FFB300"),
+              Triple("#E1F5FE", "#01579B", "#0288D1"),
+              Triple("#FCE4EC", "#880E4F", "#E91E63"),
+              Triple("#FFFFFF", "#222222", "#9E9E9E")
+          )
+
+          fun applyAdStyle(ctx: Context, tv: TextView, text: String, scheme: Int, lines: Int) {
+              val d = ctx.resources.displayMetrics.density
+              val sc = adSchemes[if (scheme in adSchemes.indices) scheme else 0]
+              tv.text = text
+              tv.textSize = 14f
+              tv.setTextColor(col(sc.second))
+              tv.setTypeface(null, Typeface.BOLD)
+              tv.setLines(if (lines < 1) 1 else if (lines > 3) 3 else lines)
+              tv.ellipsize = TextUtils.TruncateAt.END
+              tv.gravity = Gravity.CENTER_VERTICAL
+              tv.compoundDrawablePadding = (8 * d).toInt()
+              tv.setPadding((10 * d).toInt(), (5 * d).toInt(), (10 * d).toInt(), (5 * d).toInt())
+              tv.background = roundBox(col(sc.first), col(sc.third), 10 * d, (2 * d).toInt())
+              var hasLogo = false
+              val f = File(ctx.filesDir, "ad_logo.png")
+              if (f.exists()) {
+                  val bm = BitmapFactory.decodeFile(f.path)
+                  if (bm != null) {
+                      val hh = (34 * d).toInt()
+                      val ww = (bm.width.toFloat() / bm.height * hh).toInt()
+                      val bd = BitmapDrawable(ctx.resources, bm)
+                      bd.setBounds(0, 0, ww, hh)
+                      tv.setCompoundDrawables(bd, null, null, null)
+                      hasLogo = true
+                  }
+              }
+              if (!hasLogo) tv.setCompoundDrawables(null, null, null, null)
+          }
+
+          class MainActivity : Activity() {
+
+              private lateinit var info: TextView
+              private lateinit var keyEdit: EditText
+              private lateinit var modelEdit: EditText
+              private lateinit var adPrev: TextView
+              private lateinit var ad1Edit: EditText
+              private lateinit var ad2Edit: EditText
+              private lateinit var ad3Edit: EditText
+              private val swatches = ArrayList<TextView>()
+              private var schemeSel = 0
+              private var linesSel = 2
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun card(parent: LinearLayout, color: String, title: String, body: String, btn: String?, action: (() -> Unit)?): LinearLayout {
+                  val c = LinearLayout(this)
+                  c.orientation = LinearLayout.VERTICAL
+                  c.setPadding(dp(14), dp(12), dp(14), dp(12))
+                  c.background = roundBox(Color.WHITE, col(color), dp(14).toFloat(), dp(2))
+                  val lp = LinearLayout.LayoutParams(-1, -2)
+                  lp.topMargin = dp(12)
+                  parent.addView(c, lp)
+
+                  val t = TextView(this)
+                  t.text = title
+                  t.textSize = 17f
+                  t.setTextColor(col(color))
+                  t.setTypeface(null, Typeface.BOLD)
+                  c.addView(t)
+
+                  val b = TextView(this)
+                  b.text = body
+                  b.textSize = 14f
+                  b.setTextColor(col("#444444"))
+                  c.addView(b)
+
+                  if (btn != null && action != null) {
+                      val bt = Button(this)
+                      bt.text = btn
+                      bt.setOnClickListener { action() }
+                      c.addView(bt)
+                  }
+                  return c
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val prefs = getSharedPreferences("bola", Context.MODE_PRIVATE)
+
+                  val sv = ScrollView(this)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(16), dp(24), dp(16), dp(24))
+                  root.setBackgroundColor(col("#FFF8F0"))
+                  sv.addView(root)
+
+                  val title = TextView(this)
+                  title.text = "🎤 Only Speak"
+                  title.textSize = 26f
+                  title.setTextColor(col("#E65100"))
+                  title.setTypeface(null, Typeface.BOLD)
+                  root.addView(title)
+
+                  info = TextView(this)
+                  info.textSize = 15f
+                  info.setTextColor(col("#222222"))
+                  info.setPadding(0, dp(8), 0, 0)
+                  root.addView(info)
+
+                  card(root, "#FB8C00", "१) कीबोर्ड चालू करा",
+                      "यादीत \"Only Speak\" शोधून चालू (ON) करा.", "कीबोर्ड सेटिंग उघडा") {
+                      startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                  }
+
+                  card(root, "#1E88E5", "२) माईक परवानगी",
+                      "बोलणं ऐकण्यासाठी माईकची परवानगी द्या.", "परवानगी द्या") {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  }
+
+                  val c3 = card(root, "#8E24AA", "३) Gemini API key (भाषांतर/टोनसाठी)",
+                      "aistudio.google.com वरून मोफत key घ्या. key नसेल तर फक्त साधं टायपिंग चालेल.", null, null)
+                  keyEdit = EditText(this)
+                  keyEdit.hint = "इथे API key पेस्ट करा"
+                  keyEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  keyEdit.setText(prefs.getString("key", ""))
+                  c3.addView(keyEdit)
+                  modelEdit = EditText(this)
+                  modelEdit.hint = "मॉडेल नाव"
+                  modelEdit.inputType = InputType.TYPE_CLASS_TEXT
+                  modelEdit.setText(prefs.getString("model", "gemini-flash-lite-latest"))
+                  c3.addView(modelEdit)
+                  val save = Button(this)
+                  save.text = "सेव्ह करा"
+                  save.setOnClickListener {
+                      prefs.edit()
+                          .putString("key", keyEdit.text.toString().trim())
+                          .putString("model", modelEdit.text.toString().trim().ifEmpty { "gemini-flash-lite-latest" })
+                          .apply()
+                      Toast.makeText(this, "सेव्ह झालं ✅", Toast.LENGTH_SHORT).show()
+                      refresh()
+                  }
+                  c3.addView(save)
+
+                  card(root, "#00897B", "४) हा कीबोर्ड निवडा",
+                      "कोणत्याही ॲपमध्ये टायपिंग बॉक्स उघडा आणि \"Only Speak\" निवडा. " +
+                          "सामान्य टायपिंगसाठी पट्टीतील ⌨ बटण दाबून जुना कीबोर्ड परत घ्या.",
+                      "कीबोर्ड निवडा") {
+                      val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                      imm.showInputMethodPicker()
+                  }
+
+                  schemeSel = prefs.getInt("ad_scheme", 0)
+                  linesSel = prefs.getInt("ad_lines", 2)
+                  val c5 = card(root, "#FFB300", "५) जाहिरात ओळ (ऐच्छिक)",
+                      "१ ते ३ जाहिराती लिहा. रिकामी ठेवली तर दिसणार नाही. एकापेक्षा जास्त असतील तर दर ६ सेकंदांनी बदलतात.", null, null)
+
+                  adPrev = TextView(this)
+                  val lpPrev = LinearLayout.LayoutParams(-1, -2)
+                  lpPrev.topMargin = dp(8)
+                  c5.addView(adPrev, lpPrev)
+
+                  ad1Edit = EditText(this)
+                  ad1Edit.hint = "जाहिरात १"
+                  ad1Edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                  ad1Edit.setText(prefs.getString("ad1", "तुमची जाहिरात इथे"))
+                  c5.addView(ad1Edit)
+                  ad2Edit = EditText(this)
+                  ad2Edit.hint = "जाहिरात २ (ऐच्छिक)"
+                  ad2Edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                  ad2Edit.setText(prefs.getString("ad2", ""))
+                  c5.addView(ad2Edit)
+                  ad3Edit = EditText(this)
+                  ad3Edit.hint = "जाहिरात ३ (ऐच्छिक)"
+                  ad3Edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                  ad3Edit.setText(prefs.getString("ad3", ""))
+                  c5.addView(ad3Edit)
+
+                  val linesLabel = TextView(this)
+                  linesLabel.text = "जाहिरातीची उंची (ओळी)"
+                  linesLabel.setPadding(0, dp(8), 0, 0)
+                  c5.addView(linesLabel)
+                  val sp = Spinner(this)
+                  sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("१ ओळ", "२ ओळी", "३ ओळी"))
+                  sp.setSelection(linesSel - 1)
+                  sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                          linesSel = position + 1
+                          updatePreview()
+                      }
+
+                      override fun onNothingSelected(parent: AdapterView<*>?) {}
+                  }
+                  c5.addView(sp)
+
+                  val colorLabel = TextView(this)
+                  colorLabel.text = "रंगसंगती निवडा"
+                  colorLabel.setPadding(0, dp(8), 0, dp(4))
+                  c5.addView(colorLabel)
+                  val sw = HorizontalScrollView(this)
+                  sw.isHorizontalScrollBarEnabled = false
+                  val swRow = LinearLayout(this)
+                  swRow.orientation = LinearLayout.HORIZONTAL
+                  sw.addView(swRow)
+                  adSchemes.forEachIndexed { i, s ->
+                      val t = TextView(this)
+                      t.text = "Aa"
+                      t.textSize = 15f
+                      t.gravity = Gravity.CENTER
+                      t.setTextColor(col(s.second))
+                      t.setOnClickListener {
+                          schemeSel = i
+                          paintSwatches()
+                          updatePreview()
+                      }
+                      val lpS = LinearLayout.LayoutParams(dp(48), dp(40))
+                      lpS.rightMargin = dp(6)
+                      swRow.addView(t, lpS)
+                      swatches.add(t)
+                  }
+                  c5.addView(sw)
+                  paintSwatches()
+
+                  val logoRow = LinearLayout(this)
+                  logoRow.orientation = LinearLayout.HORIZONTAL
+                  val pick = Button(this)
+                  pick.text = "लोगो निवडा"
+                  pick.setOnClickListener {
+                      val i = Intent(Intent.ACTION_GET_CONTENT)
+                      i.type = "image/*"
+                      i.addCategory(Intent.CATEGORY_OPENABLE)
+                      startActivityForResult(Intent.createChooser(i, "लोगो निवडा"), 7)
+                  }
+                  logoRow.addView(pick)
+                  val clear = Button(this)
+                  clear.text = "लोगो काढा"
+                  clear.setOnClickListener {
+                      File(filesDir, "ad_logo.png").delete()
+                      updatePreview()
+                  }
+                  logoRow.addView(clear)
+                  c5.addView(logoRow)
+
+                  val adSave = Button(this)
+                  adSave.text = "जाहिरात सेव्ह करा"
+                  adSave.setOnClickListener {
+                      prefs.edit()
+                          .putString("ad1", ad1Edit.text.toString().trim())
+                          .putString("ad2", ad2Edit.text.toString().trim())
+                          .putString("ad3", ad3Edit.text.toString().trim())
+                          .putInt("ad_scheme", schemeSel)
+                          .putInt("ad_lines", linesSel)
+                          .apply()
+                      updatePreview()
+                      Toast.makeText(this, "सेव्ह झालं ✅", Toast.LENGTH_SHORT).show()
+                  }
+                  c5.addView(adSave)
+                  updatePreview()
+
+                  setContentView(sv)
+              }
+
+              private fun paintSwatches() {
+                  swatches.forEachIndexed { i, t ->
+                      val s = adSchemes[i]
+                      val sel = i == schemeSel
+                      t.background = roundBox(col(s.first), col(if (sel) "#000000" else s.third), dp(10).toFloat(), if (sel) dp(3) else dp(1))
+                  }
+              }
+
+              private fun updatePreview() {
+                  var txt = ""
+                  for (e in listOf(ad1Edit, ad2Edit, ad3Edit)) {
+                      val t = e.text.toString().trim()
+                      if (t.isNotEmpty()) {
+                          txt = t
+                          break
+                      }
+                  }
+                  if (txt.isEmpty()) txt = "नमुना जाहिरात"
+                  applyAdStyle(this, adPrev, txt, schemeSel, linesSel)
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 7 && resultCode == RESULT_OK) {
+                      val uri = data?.data ?: return
+                      try {
+                          val o = BitmapFactory.Options()
+                          o.inJustDecodeBounds = true
+                          contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                          var ss = 1
+                          while (o.outWidth / (ss * 2) >= 256 && o.outHeight / (ss * 2) >= 256) ss *= 2
+                          val o2 = BitmapFactory.Options()
+                          o2.inSampleSize = ss
+                          val bm = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) } ?: return
+                          val sc = 96f / maxOf(bm.width, bm.height)
+                          val w = maxOf(1, (bm.width * sc).toInt())
+                          val h = maxOf(1, (bm.height * sc).toInt())
+                          val small = Bitmap.createScaledBitmap(bm, w, h, true)
+                          File(filesDir, "ad_logo.png").outputStream().use { small.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                          updatePreview()
+                      } catch (e: Exception) {
+                          Toast.makeText(this, "चित्र घेता आलं नाही", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
+                  val prefs = getSharedPreferences("bola", Context.MODE_PRIVATE)
+                  val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                  val enabled = imm.enabledInputMethodList.any { it.packageName == packageName }
+                  val cur = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+                  val selected = cur.contains(packageName)
+                  val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                  val key = !prefs.getString("key", "").isNullOrBlank()
+                  info.text = (if (enabled) "✅" else "⬜") + " कीबोर्ड चालू\n" +
+                      (if (mic) "✅" else "⬜") + " माईक परवानगी\n" +
+                      (if (key) "✅" else "⬜") + " Gemini key\n" +
+                      (if (selected) "✅" else "⬜") + " कीबोर्ड निवडलेला"
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/BolaIme.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.inputmethodservice.InputMethodService
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.text.TextUtils
+          import android.text.method.ScrollingMovementMethod
+          import android.view.Gravity
+          import android.view.View
+          import android.view.inputmethod.EditorInfo
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.FrameLayout
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class BolaIme : InputMethodService() {
+
+              private val h = Handler(Looper.getMainLooper())
+              private val adH = Handler(Looper.getMainLooper())
+              private var adList: List<String> = emptyList()
+              private var adIdx = 0
+              private val adRot = object : Runnable {
+                  override fun run() {
+                      if (adList.size > 1) {
+                          adIdx = (adIdx + 1) % adList.size
+                          adTv.text = adList[adIdx]
+                          adH.postDelayed(this, 6000)
+                      }
+                  }
+              }
+              private var recognizer: SpeechRecognizer? = null
+
+              // 0 = थांबलेला, 1 = ऐकतोय, 2 = संपवतोय
+              private var state = 0
+              private var acc = ""
+              private var partial = ""
+              private var errCount = 0
+
+              private var langIdx = 0
+              private var outMode = 0   // 0 तसाच, 1 English, 2 मूळ + English, 3 हिंदी, 4 मूळ + हिंदी
+              private var tone = 0      // 0 काही नाही, 1 Casual, 2 Professional
+
+              private val langLabels = listOf("मराठी", "English", "हिंदी")
+              private val langCodes = listOf("mr-IN", "en-IN", "hi-IN")
+              private val langNames = listOf("मराठी", "English", "हिंदी")
+              private val outLabels = listOf("तसाच", "→ English", "मूळ + English", "→ हिंदी", "मूळ + हिंदी")
+              private val toneLabels = listOf("Casual", "Professional")
+
+              private val langChips = ArrayList<TextView>()
+              private val outChips = ArrayList<TextView>()
+              private val toneChips = ArrayList<TextView>()
+
+              private lateinit var liveText: TextView
+              private lateinit var adTv: TextView
+              private lateinit var micTv: TextView
+              private lateinit var ring: View
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun oval(c: Int): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.shape = GradientDrawable.OVAL
+                  g.setColor(c)
+                  return g
+              }
+
+              private fun prefs() = getSharedPreferences("bola", Context.MODE_PRIVATE)
+
+              override fun onEvaluateFullscreenMode(): Boolean = false
+
+              override fun onCreateInputView(): View {
+                  langIdx = prefs().getInt("lang", 0)
+                  outMode = prefs().getInt("out", 0)
+                  tone = prefs().getInt("tone", 0)
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(8), dp(6), dp(8), dp(6))
+                  val bg = GradientDrawable(
+                      GradientDrawable.Orientation.LEFT_RIGHT,
+                      intArrayOf(col("#FFF3E0"), col("#E3F2FD"))
+                  )
+                  val r = dp(18).toFloat()
+                  bg.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                  bg.setStroke(dp(2), col("#FB8C00"))
+                  root.background = bg
+
+                  // --- जाहिरात ओळ ---
+                  adTv = TextView(this)
+                  root.addView(adTv, LinearLayout.LayoutParams(-1, -2))
+                  refreshAd()
+
+                  // --- पूर्ण रुंदीची live मजकूर ओळ ---
+                  liveText = TextView(this)
+                  liveText.hint = "🎤 माईक दाबा आणि बोला…"
+                  liveText.textSize = 17f
+                  liveText.setTextColor(col("#222222"))
+                  liveText.setHintTextColor(col("#888888"))
+                  liveText.setPadding(dp(12), dp(8), dp(12), dp(8))
+                  liveText.minHeight = dp(46)
+                  liveText.maxLines = 3
+                  liveText.movementMethod = ScrollingMovementMethod()
+                  liveText.background = roundBox(Color.WHITE, col("#1E88E5"), dp(14).toFloat(), dp(2))
+                  val lpT = LinearLayout.LayoutParams(-1, -2)
+                  lpT.topMargin = dp(6)
+                  root.addView(liveText, lpT)
+
+                  // --- खालची ओळ: माईक | पर्याय (स्क्रोल) | ⌫ | ⌨ ---
+                  val row2 = LinearLayout(this)
+                  row2.orientation = LinearLayout.HORIZONTAL
+                  row2.gravity = Gravity.CENTER_VERTICAL
+                  val lp2 = LinearLayout.LayoutParams(-1, -2)
+                  lp2.topMargin = dp(6)
+                  root.addView(row2, lp2)
+
+                  val micBox = FrameLayout(this)
+                  ring = View(this)
+                  ring.background = oval(col("#55E53935"))
+                  ring.visibility = View.INVISIBLE
+                  micBox.addView(ring, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
+                  micTv = TextView(this)
+                  micTv.gravity = Gravity.CENTER
+                  micTv.textSize = 17f
+                  micTv.setTextColor(Color.WHITE)
+                  micTv.setOnClickListener { onMicTap() }
+                  micBox.addView(micTv, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+                  row2.addView(micBox, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+                  val scroll = HorizontalScrollView(this)
+                  scroll.isHorizontalScrollBarEnabled = false
+                  val row = LinearLayout(this)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  row.gravity = Gravity.CENTER_VERTICAL
+                  scroll.addView(row)
+                  addGroup(row, langLabels, langChips) { i ->
+                      langIdx = i
+                      prefs().edit().putInt("lang", i).apply()
+                  }
+                  addGroup(row, outLabels, outChips) { i ->
+                      outMode = i
+                      prefs().edit().putInt("out", i).apply()
+                  }
+                  addGroup(row, toneLabels, toneChips) { i ->
+                      tone = if (tone == i + 1) 0 else i + 1
+                      prefs().edit().putInt("tone", tone).apply()
+                  }
+                  val lpS = LinearLayout.LayoutParams(0, -2, 1f)
+                  lpS.leftMargin = dp(6)
+                  row2.addView(scroll, lpS)
+
+                  row2.addView(sideBtn("⌫", "#E53935") { backspace() })
+                  row2.addView(sideBtn("⌨", "#00897B") { switchKb() })
+
+                  updateMicUi()
+                  refreshChips()
+                  return root
+              }
+
+              private fun refreshAd() {
+                  val p = prefs()
+                  val list = ArrayList<String>()
+                  val a1 = p.getString("ad1", "तुमची जाहिरात इथे").orEmpty().trim()
+                  val a2 = p.getString("ad2", "").orEmpty().trim()
+                  val a3 = p.getString("ad3", "").orEmpty().trim()
+                  if (a1.isNotEmpty()) list.add(a1)
+                  if (a2.isNotEmpty()) list.add(a2)
+                  if (a3.isNotEmpty()) list.add(a3)
+                  adList = list
+                  adIdx = 0
+                  adH.removeCallbacksAndMessages(null)
+                  if (list.isEmpty()) {
+                      adTv.visibility = View.GONE
+                      return
+                  }
+                  adTv.visibility = View.VISIBLE
+                  applyAdStyle(this, adTv, list[0], p.getInt("ad_scheme", 0), p.getInt("ad_lines", 2))
+                  if (list.size > 1) adH.postDelayed(adRot, 6000)
+              }
+
+              override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+                  super.onStartInputView(info, restarting)
+                  if (::adTv.isInitialized) refreshAd()
+              }
+
+              private fun sideBtn(label: String, color: String, click: () -> Unit): TextView {
+                  val tv = TextView(this)
+                  tv.text = label
+                  tv.textSize = 16f
+                  tv.gravity = Gravity.CENTER
+                  tv.setTextColor(col(color))
+                  tv.background = roundBox(Color.WHITE, col(color), dp(10).toFloat(), dp(2))
+                  tv.setOnClickListener { click() }
+                  val lp = LinearLayout.LayoutParams(dp(34), dp(34))
+                  lp.leftMargin = dp(5)
+                  tv.layoutParams = lp
+                  return tv
+              }
+
+              private fun addGroup(row: LinearLayout, labels: List<String>, store: ArrayList<TextView>, pick: (Int) -> Unit) {
+                  labels.forEachIndexed { i, l ->
+                      val tv = TextView(this)
+                      tv.text = l
+                      tv.textSize = 13f
+                      tv.gravity = Gravity.CENTER
+                      tv.setPadding(dp(10), dp(5), dp(10), dp(5))
+                      tv.setOnClickListener {
+                          pick(i)
+                          refreshChips()
+                      }
+                      val lp = LinearLayout.LayoutParams(-2, -2)
+                      lp.rightMargin = dp(6)
+                      row.addView(tv, lp)
+                      store.add(tv)
+                  }
+                  val dv = View(this)
+                  dv.setBackgroundColor(col("#BBBBBB"))
+                  val lpd = LinearLayout.LayoutParams(dp(1), dp(22))
+                  lpd.rightMargin = dp(6)
+                  row.addView(dv, lpd)
+              }
+
+              private fun paint(chips: List<TextView>, sel: Int, color: String) {
+                  chips.forEachIndexed { i, tv ->
+                      val on = i == sel
+                      tv.background = roundBox(if (on) col(color) else Color.WHITE, col(color), dp(14).toFloat(), dp(2))
+                      tv.setTextColor(if (on) Color.WHITE else col(color))
+                  }
+              }
+
+              private fun refreshChips() {
+                  paint(langChips, langIdx, "#FB8C00")
+                  paint(outChips, outMode, "#8E24AA")
+                  paint(toneChips, tone - 1, "#00897B")
+              }
+
+              private fun updateMicUi() {
+                  when (state) {
+                      1 -> {
+                          micTv.text = "■"
+                          micTv.background = oval(col("#E53935"))
+                          ring.visibility = View.VISIBLE
+                      }
+                      2 -> {
+                          micTv.text = "…"
+                          micTv.background = oval(col("#9E9E9E"))
+                          ring.visibility = View.INVISIBLE
+                      }
+                      else -> {
+                          micTv.text = "🎤"
+                          micTv.background = oval(col("#1E88E5"))
+                          ring.visibility = View.INVISIBLE
+                          ring.scaleX = 1f
+                          ring.scaleY = 1f
+                      }
+                  }
+              }
+
+              // ---------- बटणं ----------
+
+              private fun backspace() {
+                  val ic = currentInputConnection ?: return
+                  ic.finishComposingText()
+                  ic.deleteSurroundingText(1, 0)
+              }
+
+              private fun switchKb() {
+                  var done = false
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      try {
+                          done = switchToPreviousInputMethod()
+                      } catch (e: Exception) {
+                      }
+                  }
+                  if (!done) {
+                      (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+                  }
+              }
+
+              private fun onMicTap() {
+                  if (state == 0) startRec() else if (state == 1) stopRec()
+              }
+
+              // ---------- रेकॉर्डिंग ----------
+
+              private fun needsAi(): Boolean = outMode != 0 || tone != 0
+
+              private fun join(a: String, b: String): String =
+                  if (a.isBlank()) b.trim() else if (b.isBlank()) a.trim() else a.trim() + " " + b.trim()
+
+              private fun showLive() {
+                  val shown = join(acc, partial)
+                  liveText.text = shown
+                  liveText.post {
+                      val l = liveText.layout
+                      if (l != null) {
+                          val y = l.getLineTop(liveText.lineCount) - liveText.height + liveText.paddingTop + liveText.paddingBottom
+                          liveText.scrollTo(0, if (y > 0) y else 0)
+                      }
+                  }
+                  if (!needsAi() && shown.isNotEmpty()) {
+                      currentInputConnection?.setComposingText(shown, 1)
+                  }
+              }
+
+              private fun startRec() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      liveText.text = "माईक परवानगी द्या…"
+                      val i = Intent(this, MainActivity::class.java)
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(i)
+                      return
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      liveText.text = "या फोनवर बोलणं ओळखणारी सेवा (Google ॲप) सापडली नाही"
+                      return
+                  }
+                  acc = ""
+                  partial = ""
+                  errCount = 0
+                  state = 1
+                  liveText.text = ""
+                  updateMicUi()
+                  listenOnce()
+              }
+
+              private fun listenOnce() {
+                  if (state != 1) return
+                  try {
+                      if (recognizer == null) {
+                          recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                          recognizer!!.setRecognitionListener(listener)
+                      }
+                      val code = langCodes[langIdx]
+                      val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, code)
+                      i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                      i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                      recognizer!!.startListening(i)
+                  } catch (e: Exception) {
+                      fail("त्रुटी: " + e.message)
+                  }
+              }
+
+              private fun stopRec() {
+                  state = 2
+                  updateMicUi()
+                  try {
+                      recognizer?.stopListening()
+                  } catch (e: Exception) {
+                  }
+                  h.postDelayed({ if (state == 2) finish() }, 1800)
+              }
+
+              private fun fail(msg: String) {
+                  state = 0
+                  h.removeCallbacksAndMessages(null)
+                  try {
+                      recognizer?.cancel()
+                  } catch (e: Exception) {
+                  }
+                  updateMicUi()
+                  liveText.text = msg
+              }
+
+              private fun finish() {
+                  if (state == 0) return
+                  state = 0
+                  h.removeCallbacksAndMessages(null)
+                  try {
+                      recognizer?.cancel()
+                  } catch (e: Exception) {
+                  }
+                  val text = join(acc, partial)
+                  acc = ""
+                  partial = ""
+                  updateMicUi()
+                  if (text.isEmpty()) {
+                      liveText.text = ""
+                      currentInputConnection?.finishComposingText()
+                      return
+                  }
+                  if (!needsAi()) {
+                      commit(text)
+                      liveText.text = ""
+                  } else {
+                      callGemini(text)
+                  }
+              }
+
+              private fun commit(text: String) {
+                  val ic = currentInputConnection
+                  if (ic == null) {
+                      liveText.text = "इथे टाइप करता येत नाही"
+                      return
+                  }
+                  ic.commitText(text + " ", 1)
+              }
+
+              private val listener = object : RecognitionListener {
+                  override fun onReadyForSpeech(params: Bundle?) {}
+                  override fun onBeginningOfSpeech() {}
+                  override fun onBufferReceived(buffer: ByteArray?) {}
+                  override fun onEndOfSpeech() {}
+                  override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                  override fun onRmsChanged(rmsdB: Float) {
+                      if (state != 1) return
+                      val v = if (rmsdB < 0f) 0f else if (rmsdB > 10f) 10f else rmsdB
+                      val s = 1f + (v / 10f) * 0.6f
+                      ring.scaleX = s
+                      ring.scaleY = s
+                  }
+
+                  override fun onPartialResults(partialResults: Bundle?) {
+                      val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                      partial = t
+                      showLive()
+                  }
+
+                  override fun onResults(results: Bundle?) {
+                      val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                      partial = ""
+                      if (t.isNotBlank()) {
+                          acc = join(acc, t)
+                          errCount = 0
+                      }
+                      showLive()
+                      if (state == 1) {
+                          h.postDelayed({ listenOnce() }, 120)
+                      } else if (state == 2) {
+                          finish()
+                      }
+                  }
+
+                  override fun onError(error: Int) {
+                      if (partial.isNotBlank()) {
+                          acc = join(acc, partial)
+                          partial = ""
+                      }
+                      if (state == 2) {
+                          finish()
+                          return
+                      }
+                      if (state != 1) return
+                      errCount++
+                      when (error) {
+                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("माईक परवानगी नाही")
+                          SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                              if (errCount > 8) stopRec() else h.postDelayed({ listenOnce() }, 150)
+                          }
+                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                              try {
+                                  recognizer?.cancel()
+                              } catch (e: Exception) {
+                              }
+                              h.postDelayed({ listenOnce() }, 400)
+                          }
+                          else -> {
+                              if (errCount > 4) fail("बोलणं ओळखता आलं नाही (error $error). इंटरनेट आणि Google ॲप तपासा")
+                              else h.postDelayed({ listenOnce() }, 400)
+                          }
+                      }
+                  }
+              }
+
+              // ---------- Gemini ----------
+
+              private fun buildPrompt(text: String): String {
+                  val sb = StringBuilder()
+                  sb.append("तू voice-typing सहाय्यक आहेस. खाली बोललेला मजकूर आहे (भाषा: ")
+                  sb.append(langNames[langIdx]).append("). ")
+                  sb.append("filler शब्द (अं, उं, म्हणजे, like इ.) काढ, बोलताना केलेली दुरुस्ती लागू कर, योग्य विरामचिन्हे टाक. अर्थ बदलू नको. ")
+                  when (outMode) {
+                      0 -> sb.append("मजकूराची भाषा तीच ठेव. ")
+                      1 -> sb.append("संपूर्ण मजकूराचे English मध्ये भाषांतर कर आणि फक्त English दे. ")
+                      2 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे, नंतर नवीन ओळीवर त्याचे English भाषांतर दे. ")
+                      3 -> sb.append("संपूर्ण मजकूराचे हिंदी (देवनागरी) मध्ये भाषांतर कर आणि फक्त हिंदी दे. ")
+                      4 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे, नंतर नवीन ओळीवर त्याचे हिंदी (देवनागरी) भाषांतर दे. ")
+                  }
+                  when (tone) {
+                      1 -> sb.append("टोन: casual, मित्रासारखा, सहज. ")
+                      2 -> sb.append("टोन: professional, नम्र आणि औपचारिक. ")
+                  }
+                  sb.append("उत्तरात फक्त अंतिम मजकूर दे; स्पष्टीकरण, लेबल, अवतरण चिन्हे किंवा markdown नको.\n\nमजकूर:\n")
+                  sb.append(text)
+                  return sb.toString()
+              }
+
+              private fun callGemini(text: String) {
+                  val key = prefs().getString("key", "").orEmpty()
+                  val model = prefs().getString("model", "gemini-flash-lite-latest").orEmpty().ifEmpty { "gemini-flash-lite-latest" }
+                  if (key.isBlank()) {
+                      liveText.text = "Gemini key नाही — मजकूर तसाच टाकला"
+                      commit(text)
+                      return
+                  }
+                  liveText.text = "⏳ " + text
+                  val prompt = buildPrompt(text)
+                  Thread {
+                      var r: String? = null
+                      var er = ""
+                      try {
+                          r = gemini(key, model, prompt)
+                      } catch (e: Exception) {
+                          er = e.message ?: "त्रुटी"
+                      }
+                      val res: String? = r
+                      val err: String = er
+                      h.post {
+                          if (res.isNullOrBlank()) {
+                              liveText.text = "⚠️ AI चालली नाही ($err), मजकूर तसाच टाकला"
+                              commit(text)
+                          } else {
+                              commit(res.trim())
+                              liveText.text = ""
+                          }
+                      }
+                  }.start()
+              }
+
+              private fun gemini(key: String, model: String, prompt: String): String {
+                  val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                  val c = url.openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.connectTimeout = 10000
+                  c.readTimeout = 25000
+                  c.doOutput = true
+                  c.setRequestProperty("Content-Type", "application/json")
+                  c.setRequestProperty("x-goog-api-key", key)
+                  val body = JSONObject().put(
+                      "contents",
+                      JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+                  )
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  if (code !in 200..299) throw Exception("HTTP $code")
+                  val resp = c.inputStream.bufferedReader().use { it.readText() }
+                  val parts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                      .getJSONObject("content").getJSONArray("parts")
+                  val sb = StringBuilder()
+                  for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
+                  return sb.toString()
+              }
+
+              // ---------- जीवनचक्र ----------
+
+              override fun onFinishInputView(finishingInput: Boolean) {
+                  super.onFinishInputView(finishingInput)
+                  adH.removeCallbacksAndMessages(null)
+                  if (state != 0) {
+                      state = 0
+                      h.removeCallbacksAndMessages(null)
+                      try {
+                          recognizer?.cancel()
+                      } catch (e: Exception) {
+                      }
+                      acc = ""
+                      partial = ""
+                      updateMicUi()
+                  }
+              }
+
+              override fun onDestroy() {
+                  h.removeCallbacksAndMessages(null)
+                  adH.removeCallbacksAndMessages(null)
+                  try {
+                      recognizer?.destroy()
+                  } catch (e: Exception) {
+                  }
+                  recognizer = null
+                  super.onDestroy()
+              }
+          }
+          BOLA_EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OnlySpeak-APK
+          path: build/outputs/apk/debug/*.apk
