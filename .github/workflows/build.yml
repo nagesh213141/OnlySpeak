@@ -12,7 +12,7 @@ jobs:
       - name: Create project files
         run: |
 
-          mkdir -p src/main/java/com/bolalikhi/app src/main/res/xml
+          mkdir -p src/main/java/com/bolalikhi/app src/main/res/xml src/main/res/values
           cat > settings.gradle <<'BOLA_EOF'
           pluginManagement {
               repositories {
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.bolalikhi.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 3
+                  versionName '1.2'
               }
 
               compileOptions {
@@ -63,6 +63,10 @@ jobs:
 
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
               <queries>
                   <intent>
@@ -74,7 +78,7 @@ jobs:
                   android:allowBackup="false"
                   android:icon="@android:drawable/ic_btn_speak_now"
                   android:label="Only Speak"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  android:theme="@android:style/Theme.Material.NoActionBar">
 
                   <activity
                       android:name=".MainActivity"
@@ -97,6 +101,24 @@ jobs:
                           android:name="android.view.im"
                           android:resource="@xml/method" />
                   </service>
+
+                  <service
+                      android:name=".MicService"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone" />
+
+                  <service
+                      android:name=".BolaAccess"
+                      android:exported="true"
+                      android:label="Only Speak"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/access" />
+                  </service>
               </application>
           </manifest>
           BOLA_EOF
@@ -104,6 +126,22 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <input-method xmlns:android="http://schemas.android.com/apk/res/android"
               android:settingsActivity="com.bolalikhi.app.MainActivity" />
+          BOLA_EOF
+          cat > src/main/res/xml/access.xml <<'BOLA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeViewFocused|typeWindowsChanged|typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/access_desc"
+              android:notificationTimeout="100" />
+          BOLA_EOF
+          cat > src/main/res/values/strings.xml <<'BOLA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="access_desc">Only Speak ही सेवा बोललेला मजकूर दुसऱ्या ॲपमधील टाईप बॉक्समध्ये टाकण्यासाठी वापरतो.</string>
+          </resources>
           BOLA_EOF
           cat > src/main/java/com/bolalikhi/app/MainActivity.kt <<'BOLA_EOF'
           package com.bolalikhi.app
@@ -119,6 +157,8 @@ jobs:
           import android.graphics.Typeface
           import android.graphics.drawable.BitmapDrawable
           import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
           import android.text.InputType
@@ -205,6 +245,9 @@ jobs:
               private val swatches = ArrayList<TextView>()
               private var schemeSel = 0
               private var linesSel = 2
+              private var wizard = false
+              private var lastStep = -1
+              private var askedNotif = false
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -212,7 +255,7 @@ jobs:
                   val c = LinearLayout(this)
                   c.orientation = LinearLayout.VERTICAL
                   c.setPadding(dp(14), dp(12), dp(14), dp(12))
-                  c.background = roundBox(Color.WHITE, col(color), dp(14).toFloat(), dp(2))
+                  c.background = roundBox(col("#2B3036"), col(color), dp(14).toFloat(), dp(2))
                   val lp = LinearLayout.LayoutParams(-1, -2)
                   lp.topMargin = dp(12)
                   parent.addView(c, lp)
@@ -227,7 +270,7 @@ jobs:
                   val b = TextView(this)
                   b.text = body
                   b.textSize = 14f
-                  b.setTextColor(col("#444444"))
+                  b.setTextColor(col("#E1E6EB"))
                   c.addView(b)
 
                   if (btn != null && action != null) {
@@ -247,7 +290,7 @@ jobs:
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
                   root.setPadding(dp(16), dp(24), dp(16), dp(24))
-                  root.setBackgroundColor(col("#FFF8F0"))
+                  root.setBackgroundColor(col("#202428"))
                   sv.addView(root)
 
                   val title = TextView(this)
@@ -259,9 +302,49 @@ jobs:
 
                   info = TextView(this)
                   info.textSize = 15f
-                  info.setTextColor(col("#222222"))
+                  info.setTextColor(col("#E1E6EB"))
                   info.setPadding(0, dp(8), 0, 0)
                   root.addView(info)
+
+                  val cb = card(root, "#4FC3F7", "⚡ फ्लोटिंग बबल (कोणत्याही ॲपवर)",
+                      "एकदा खालचं बटण दाबा. बबल जास्त वेळ दाबून धरला तरी \"पेमेंटसाठी बंद करा\" मेनू येतो. फोन रिस्टार्ट केल्यावरही बबल आपोआप येईल आणि टाईप बॉक्स/कीबोर्ड उघडला की त्याच्याजवळ सरकेल. परवानग्या एकापाठोपाठ आपोआप उघडतील: इतर ॲप्सवर दाखवा → माईक → नोटिफिकेशन → Accessibility. प्रत्येक वेळी सेटिंगमध्ये जावं लागणार नाही. " +
+                          "Accessibility ग्रे (बंद) दिसली तर: फोन सेटिंग → ॲप्स → Only Speak → ⋮ → \"Restricted settings\" ला परवानगी द्या, मग पुन्हा सेटअप दाबा.", null, null)
+                  val bStart = Button(this)
+                  bStart.text = "बबल सेटअप / सुरू करा"
+                  bStart.setOnClickListener {
+                      wizard = true
+                      lastStep = -1
+                      nextStep()
+                  }
+                  cb.addView(bStart)
+                  val bStop = Button(this)
+                  bStop.text = "बबल बंद करा"
+                  bStop.setOnClickListener {
+                      wizard = false
+                      prefs.edit().putBoolean("bubble_on", false).apply()
+                      BolaAccess.applyBubble(false)
+                      refresh()
+                  }
+                  cb.addView(bStop)
+                  val bPay = Button(this)
+                  bPay.text = "💳 पेमेंटसाठी Accessibility आत्ता बंद करा"
+                  bPay.setOnClickListener {
+                      val a = BolaAccess.instance
+                      if (a == null) {
+                          Toast.makeText(this, "Accessibility आधीच बंद आहे", Toast.LENGTH_SHORT).show()
+                      } else {
+                          a.pauseForPayment()
+                          Toast.makeText(this, "बंद केलं. परत चालू करायला नोटिफिकेशन दाबा", Toast.LENGTH_LONG).show()
+                      }
+                  }
+                  cb.addView(bPay)
+                  val bAcc = Button(this)
+                  bAcc.text = "Accessibility सेटिंग उघडा (परत चालू करण्यासाठी)"
+                  bAcc.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  cb.addView(bAcc)
+                  pickRow(cb, "बोलण्याची भाषा", listOf("मराठी", "English", "हिंदी"), "lang", prefs)
+                  pickRow(cb, "आउटपुट", listOf("तसाच", "→ English", "मूळ + English", "→ हिंदी", "मूळ + हिंदी"), "out", prefs)
+                  pickRow(cb, "टोन", listOf("काही नाही", "Casual", "Professional"), "tone", prefs)
 
                   card(root, "#FB8C00", "१) कीबोर्ड चालू करा",
                       "यादीत \"Only Speak\" शोधून चालू (ON) करा.", "कीबोर्ड सेटिंग उघडा") {
@@ -318,7 +401,7 @@ jobs:
                   ad1Edit = EditText(this)
                   ad1Edit.hint = "जाहिरात १"
                   ad1Edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                  ad1Edit.setText(prefs.getString("ad1", "तुमची जाहिरात इथे"))
+                  ad1Edit.setText(prefs.getString("ad1", ""))
                   c5.addView(ad1Edit)
                   ad2Edit = EditText(this)
                   ad2Edit.hint = "जाहिरात २ (ऐच्छिक)"
@@ -411,8 +494,80 @@ jobs:
                   }
                   c5.addView(adSave)
                   updatePreview()
+                  c5.visibility = View.GONE
 
                   setContentView(sv)
+              }
+
+              private fun pickRow(parent: LinearLayout, label: String, items: List<String>, key: String, prefs: android.content.SharedPreferences) {
+                  val t = TextView(this)
+                  t.text = label
+                  t.setTextColor(col("#E1E6EB"))
+                  t.setPadding(0, dp(8), 0, 0)
+                  parent.addView(t)
+                  val sp = Spinner(this)
+                  sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+                  sp.setSelection(prefs.getInt(key, 0).coerceIn(0, items.size - 1))
+                  sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                          prefs.edit().putInt(key, pos).apply()
+                      }
+
+                      override fun onNothingSelected(p: AdapterView<*>?) {}
+                  }
+                  parent.addView(sp)
+              }
+
+              private fun accessOn(): Boolean {
+                  val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+                  return s.contains("$packageName/") && s.contains("BolaAccess")
+              }
+
+              private fun micOk(): Boolean = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+              // परवानग्या एकापाठोपाठ: १) overlay २) माईक ३) नोटिफिकेशन ४) Accessibility, मग बबल सुरू
+              private fun nextStep() {
+                  val prefs = getSharedPreferences("bola", Context.MODE_PRIVATE)
+                  val notifOk = Build.VERSION.SDK_INT < 33 ||
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                  val step = when {
+                      !Settings.canDrawOverlays(this) -> 1
+                      !micOk() -> 2
+                      !notifOk && !askedNotif -> 3
+                      !accessOn() -> 4
+                      else -> 0
+                  }
+                  if (step == 0) {
+                      wizard = false
+                      lastStep = -1
+                      prefs.edit().putBoolean("bubble_on", true).apply()
+                      BolaAccess.applyBubble(true)
+                      Toast.makeText(this, "बबल सुरू झाला ✅", Toast.LENGTH_SHORT).show()
+                      refresh()
+                      return
+                  }
+                  if (step == lastStep) {
+                      wizard = false
+                      lastStep = -1
+                      Toast.makeText(this, "ही परवानगी मिळाली नाही. मिळाल्यावर पुन्हा सेटअप दाबा", Toast.LENGTH_LONG).show()
+                      refresh()
+                      return
+                  }
+                  lastStep = step
+                  if (step == 1) {
+                      Toast.makeText(this, "\"Only Speak\" ला ON करा, मग मागे या", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  } else if (step == 2) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  } else if (step == 3) {
+                      askedNotif = true
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                      }
+                  } else if (step == 4) {
+                      Toast.makeText(this, "यादीत \"Only Speak\" शोधून ON करा, मग मागे या", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
               }
 
               private fun paintSwatches() {
@@ -464,6 +619,12 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  val prefs = getSharedPreferences("bola", Context.MODE_PRIVATE)
+                  if (wizard) {
+                      nextStep()
+                  } else if (prefs.getBoolean("bubble_on", true) && accessOn() && !BolaAccess.bubbleShown()) {
+                      BolaAccess.applyBubble(true)
+                  }
                   refresh()
               }
 
@@ -478,7 +639,10 @@ jobs:
                   info.text = (if (enabled) "✅" else "⬜") + " कीबोर्ड चालू\n" +
                       (if (mic) "✅" else "⬜") + " माईक परवानगी\n" +
                       (if (key) "✅" else "⬜") + " Gemini key\n" +
-                      (if (selected) "✅" else "⬜") + " कीबोर्ड निवडलेला"
+                      (if (selected) "✅" else "⬜") + " कीबोर्ड निवडलेला\n" +
+                      (if (Settings.canDrawOverlays(this)) "✅" else "⬜") + " इतर ॲप्सवर दाखवा\n" +
+                      (if (accessOn()) "✅" else "⬜") + " Accessibility\n" +
+                      (if (BolaAccess.bubbleShown()) "✅" else "⬜") + " बबल चालू"
               }
           }
           BOLA_EOF
@@ -486,6 +650,8 @@ jobs:
           package com.bolalikhi.app
 
           import android.Manifest
+          import android.animation.ValueAnimator
+          import android.view.animation.LinearInterpolator
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
@@ -555,6 +721,7 @@ jobs:
               private lateinit var adTv: TextView
               private lateinit var micTv: TextView
               private lateinit var ring: View
+              private lateinit var adBox: GlowFrame
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -579,29 +746,31 @@ jobs:
                   root.setPadding(dp(8), dp(6), dp(8), dp(6))
                   val bg = GradientDrawable(
                       GradientDrawable.Orientation.LEFT_RIGHT,
-                      intArrayOf(col("#FFF3E0"), col("#E3F2FD"))
+                      intArrayOf(col("#252B31"), col("#303840"))
                   )
                   val r = dp(18).toFloat()
                   bg.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                  bg.setStroke(dp(2), col("#FB8C00"))
+                  bg.setStroke(dp(2), col("#4FC3F7"))
                   root.background = bg
 
                   // --- जाहिरात ओळ ---
                   adTv = TextView(this)
-                  root.addView(adTv, LinearLayout.LayoutParams(-1, -2))
+                  adBox = GlowFrame(this)
+                  adBox.addView(adTv, FrameLayout.LayoutParams(-1, -2))
+                  root.addView(adBox, LinearLayout.LayoutParams(-1, -2))
                   refreshAd()
 
                   // --- पूर्ण रुंदीची live मजकूर ओळ ---
                   liveText = TextView(this)
                   liveText.hint = "🎤 माईक दाबा आणि बोला…"
                   liveText.textSize = 17f
-                  liveText.setTextColor(col("#222222"))
-                  liveText.setHintTextColor(col("#888888"))
+                  liveText.setTextColor(col("#FFFFFF"))
+                  liveText.setHintTextColor(col("#B0BAC4"))
                   liveText.setPadding(dp(12), dp(8), dp(12), dp(8))
                   liveText.minHeight = dp(46)
                   liveText.maxLines = 3
                   liveText.movementMethod = ScrollingMovementMethod()
-                  liveText.background = roundBox(Color.WHITE, col("#1E88E5"), dp(14).toFloat(), dp(2))
+                  liveText.background = roundBox(col("#353D46"), col("#4FC3F7"), dp(14).toFloat(), dp(2))
                   val lpT = LinearLayout.LayoutParams(-1, -2)
                   lpT.topMargin = dp(6)
                   root.addView(liveText, lpT)
@@ -660,7 +829,7 @@ jobs:
               private fun refreshAd() {
                   val p = prefs()
                   val list = ArrayList<String>()
-                  val a1 = p.getString("ad1", "तुमची जाहिरात इथे").orEmpty().trim()
+                  val a1 = p.getString("ad1", "").orEmpty().trim()
                   val a2 = p.getString("ad2", "").orEmpty().trim()
                   val a3 = p.getString("ad3", "").orEmpty().trim()
                   if (a1.isNotEmpty()) list.add(a1)
@@ -671,16 +840,20 @@ jobs:
                   adH.removeCallbacksAndMessages(null)
                   if (list.isEmpty()) {
                       adTv.visibility = View.GONE
+                      adBox.visibility = View.GONE
+                      adBox.stopGlow()
                       return
                   }
                   adTv.visibility = View.VISIBLE
+                  adBox.visibility = View.VISIBLE
                   applyAdStyle(this, adTv, list[0], p.getInt("ad_scheme", 0), p.getInt("ad_lines", 2))
+                  adBox.startGlow()
                   if (list.size > 1) adH.postDelayed(adRot, 6000)
               }
 
               override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
                   super.onStartInputView(info, restarting)
-                  if (::adTv.isInitialized) refreshAd()
+                  if (::adTv.isInitialized) { refreshAd(); AdSync.sync(this) { h.post { if (::adTv.isInitialized) refreshAd() } } }
               }
 
               private fun sideBtn(label: String, color: String, click: () -> Unit): TextView {
@@ -689,7 +862,7 @@ jobs:
                   tv.textSize = 16f
                   tv.gravity = Gravity.CENTER
                   tv.setTextColor(col(color))
-                  tv.background = roundBox(Color.WHITE, col(color), dp(10).toFloat(), dp(2))
+                  tv.background = roundBox(col("#343B43"), col(color), dp(10).toFloat(), dp(2))
                   tv.setOnClickListener { click() }
                   val lp = LinearLayout.LayoutParams(dp(34), dp(34))
                   lp.leftMargin = dp(5)
@@ -723,8 +896,8 @@ jobs:
               private fun paint(chips: List<TextView>, sel: Int, color: String) {
                   chips.forEachIndexed { i, tv ->
                       val on = i == sel
-                      tv.background = roundBox(if (on) col(color) else Color.WHITE, col(color), dp(14).toFloat(), dp(2))
-                      tv.setTextColor(if (on) Color.WHITE else col(color))
+                      tv.background = roundBox(if (on) col(color) else col("#343B43"), col(color), dp(14).toFloat(), dp(2))
+                      tv.setTextColor(if (on) Color.WHITE else col("#F1F4F7"))
                   }
               }
 
@@ -976,15 +1149,15 @@ jobs:
                   when (outMode) {
                       0 -> sb.append("मजकूराची भाषा तीच ठेव. ")
                       1 -> sb.append("संपूर्ण मजकूराचे English मध्ये भाषांतर कर आणि फक्त English दे. ")
-                      2 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे, नंतर नवीन ओळीवर त्याचे English भाषांतर दे. ")
+                      2 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे. त्यानंतर स्वतंत्र ओळीत फक्त ========== ही आडवी विभाजक रेषा दे. पुढील ओळीत English भाषांतर दे. मूळ आणि भाषांतर यांच्यामध्ये ही रेषा नक्की असावी. ")
                       3 -> sb.append("संपूर्ण मजकूराचे हिंदी (देवनागरी) मध्ये भाषांतर कर आणि फक्त हिंदी दे. ")
-                      4 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे, नंतर नवीन ओळीवर त्याचे हिंदी (देवनागरी) भाषांतर दे. ")
+                      4 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे. त्यानंतर स्वतंत्र ओळीत फक्त ========== ही आडवी विभाजक रेषा दे. पुढील ओळीत हिंदी (देवनागरी) भाषांतर दे. मूळ आणि भाषांतर यांच्यामध्ये ही रेषा नक्की असावी. ")
                   }
                   when (tone) {
                       1 -> sb.append("टोन: casual, मित्रासारखा, सहज. ")
                       2 -> sb.append("टोन: professional, नम्र आणि औपचारिक. ")
                   }
-                  sb.append("उत्तरात फक्त अंतिम मजकूर दे; स्पष्टीकरण, लेबल, अवतरण चिन्हे किंवा markdown नको.\n\nमजकूर:\n")
+                  sb.append("उत्तरात फक्त अंतिम मजकूर दे; स्पष्टीकरण, लेबल किंवा अवतरण चिन्हे नको. मूळ + भाषांतर मोडमध्ये ========== ही विभाजक रेषा स्वतंत्र ओळीत ठेव.\n\nमजकूर:\n")
                   sb.append(text)
                   return sb.toString()
               }
@@ -1049,6 +1222,7 @@ jobs:
 
               override fun onFinishInputView(finishingInput: Boolean) {
                   super.onFinishInputView(finishingInput)
+                  if (::adBox.isInitialized) adBox.stopGlow()
                   adH.removeCallbacksAndMessages(null)
                   if (state != 0) {
                       state = 0
@@ -1072,6 +1246,1159 @@ jobs:
                   }
                   recognizer = null
                   super.onDestroy()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/Glow.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.animation.ValueAnimator
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.view.View
+          import android.widget.FrameLayout
+
+          fun blendCol(a: Int, b: Int, t: Float): Int {
+              val f = t.coerceIn(0f, 1f)
+              return Color.rgb(
+                  (Color.red(a) + (Color.red(b) - Color.red(a)) * f).toInt(),
+                  (Color.green(a) + (Color.green(b) - Color.green(a)) * f).toInt(),
+                  (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f).toInt()
+              )
+          }
+
+          // मुलाच्या (जाहिरात) बॉर्डरभोवती निळा-हिरवा चमकणारा ग्लो काढणारा कंटेनर
+          class GlowFrame(ctx: Context) : FrameLayout(ctx) {
+              private val d = ctx.resources.displayMetrics.density
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var phase = 0f
+              private var anim: ValueAnimator? = null
+
+              init {
+                  setWillNotDraw(false)
+                  setLayerType(LAYER_TYPE_SOFTWARE, null)
+                  p.style = Paint.Style.STROKE
+                  p.strokeWidth = 2.5f * d
+                  val pad = (9 * d).toInt()
+                  setPadding(pad, pad, pad, pad)
+              }
+
+              fun startGlow() {
+                  if (anim != null) return
+                  val a = ValueAnimator.ofFloat(0f, 1f)
+                  a.duration = 1800L
+                  a.repeatCount = ValueAnimator.INFINITE
+                  a.repeatMode = ValueAnimator.REVERSE
+                  a.addUpdateListener {
+                      phase = it.animatedValue as Float
+                      this@GlowFrame.invalidate()
+                  }
+                  anim = a
+                  a.start()
+              }
+
+              fun stopGlow() {
+                  anim?.cancel()
+                  anim = null
+                  phase = 0f
+                  invalidate()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  super.onDraw(canvas)
+                  if (anim == null || childCount == 0) return
+                  val c = getChildAt(0)
+                  if (c.visibility != View.VISIBLE) return
+                  val colr = blendCol(Color.rgb(33, 150, 243), Color.rgb(76, 175, 80), phase)
+                  val r = (3f + 5f * Math.sin(phase * Math.PI).toFloat()) * d
+                  p.color = colr
+                  p.setShadowLayer(r, 0f, 0f, colr)
+                  val rect = RectF(c.left.toFloat(), c.top.toFloat(), c.right.toFloat(), c.bottom.toFloat())
+                  canvas.drawRoundRect(rect, 10f * d, 10f * d, p)
+                  canvas.drawRoundRect(rect, 10f * d, 10f * d, p)
+              }
+
+              override fun onDetachedFromWindow() {
+                  anim?.cancel()
+                  anim = null
+                  super.onDetachedFromWindow()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/Ai.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          object Ai {
+              val langCodes = listOf("mr-IN", "en-IN", "hi-IN")
+              val langNames = listOf("मराठी", "English", "हिंदी")
+
+              fun prompt(text: String, langIdx: Int, outMode: Int, tone: Int): String {
+                  val sb = StringBuilder()
+                  sb.append("तू voice-typing सहाय्यक आहेस. खाली बोललेला मजकूर आहे (भाषा: ")
+                  sb.append(langNames[langIdx]).append("). ")
+                  sb.append("filler शब्द (अं, उं, म्हणजे, like इ.) काढ, बोलताना केलेली दुरुस्ती लागू कर, योग्य विरामचिन्हे टाक. अर्थ बदलू नको. ")
+                  when (outMode) {
+                      0 -> sb.append("मजकूराची भाषा तीच ठेव. ")
+                      1 -> sb.append("संपूर्ण मजकूराचे English मध्ये भाषांतर कर आणि फक्त English दे. ")
+                      2 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे. त्यानंतर स्वतंत्र ओळीत फक्त ========== ही आडवी विभाजक रेषा दे. पुढील ओळीत English भाषांतर दे. मूळ आणि भाषांतर यांच्यामध्ये ही रेषा नक्की असावी. ")
+                      3 -> sb.append("संपूर्ण मजकूराचे हिंदी (देवनागरी) मध्ये भाषांतर कर आणि फक्त हिंदी दे. ")
+                      4 -> sb.append("आधी स्वच्छ केलेला मूळ मजकूर दे. त्यानंतर स्वतंत्र ओळीत फक्त ========== ही आडवी विभाजक रेषा दे. पुढील ओळीत हिंदी (देवनागरी) भाषांतर दे. मूळ आणि भाषांतर यांच्यामध्ये ही रेषा नक्की असावी. ")
+                  }
+                  when (tone) {
+                      1 -> sb.append("टोन: casual, मित्रासारखा, सहज. ")
+                      2 -> sb.append("टोन: professional, नम्र आणि औपचारिक. ")
+                  }
+                  sb.append("उत्तरात फक्त अंतिम मजकूर दे; स्पष्टीकरण, लेबल किंवा अवतरण चिन्हे नको. मूळ + भाषांतर मोडमध्ये ========== ही विभाजक रेषा स्वतंत्र ओळीत ठेव.\n\nमजकूर:\n")
+                  sb.append(text)
+                  return sb.toString()
+              }
+
+              fun call(key: String, model: String, prompt: String): String {
+                  val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                  val c = url.openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.connectTimeout = 10000
+                  c.readTimeout = 25000
+                  c.doOutput = true
+                  c.setRequestProperty("Content-Type", "application/json")
+                  c.setRequestProperty("x-goog-api-key", key)
+                  val body = JSONObject().put(
+                      "contents",
+                      JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+                  )
+                  c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                  val code = c.responseCode
+                  if (code !in 200..299) throw Exception("HTTP $code")
+                  val resp = c.inputStream.bufferedReader().use { it.readText() }
+                  val parts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                      .getJSONObject("content").getJSONArray("parts")
+                  val sb = StringBuilder()
+                  for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
+                  return sb.toString()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/BolaAccess.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.accessibilityservice.AccessibilityService
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Rect
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.accessibility.AccessibilityWindowInfo
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+
+          // दुसऱ्या ॲपमधील (WhatsApp इ.) फोकस असलेल्या टाईप बॉक्समध्ये मजकूर टाकणारी सेवा
+          class BolaAccess : AccessibilityService() {
+
+              companion object {
+                  @Volatile
+                  var instance: BolaAccess? = null
+
+                  fun applyBubble(on: Boolean) {
+                      instance?.setBubble(on)
+                  }
+
+                  fun bubbleShown(): Boolean = instance?.controller?.isShown() ?: false
+              }
+
+              private var controller: BubbleController? = null
+              private val hd = Handler(Looper.getMainLooper())
+              private val dockR = Runnable { updateDock() }
+
+              // फोन रिस्टार्ट झाल्यावर Android ही सेवा आपोआप सुरू करतो; त्याबरोबर बबलही येतो
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+                  if (getSharedPreferences("bola", Context.MODE_PRIVATE).getBoolean("bubble_on", true)) {
+                      setBubble(true)
+                  }
+              }
+
+              fun setBubble(on: Boolean) {
+                  if (on) {
+                      if (controller == null) controller = BubbleController(this)
+                      controller?.show()
+                      updateDock()
+                  } else {
+                      controller?.release()
+                      controller = null
+                  }
+              }
+
+              // पेमेंट ॲप्ससाठी: सेवा स्वतःला बंद करते आणि परत चालू करण्यासाठी नोटिफिकेशन दाखवते
+              fun pauseForPayment() {
+                  try {
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(NotificationChannel("resume", "Only Speak परत चालू करा", NotificationManager.IMPORTANCE_DEFAULT))
+                      val pi = PendingIntent.getActivity(
+                          this, 2, Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                      )
+                      val n = Notification.Builder(this, "resume")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setContentTitle("Only Speak बंद आहे")
+                          .setContentText("पेमेंट झाल्यावर चालू करण्यासाठी दाबा")
+                          .setContentIntent(pi)
+                          .setAutoCancel(true)
+                          .build()
+                      nm.notify(21, n)
+                  } catch (e: Exception) {
+                  }
+                  disableSelf()
+              }
+
+              private fun cleanup() {
+                  hd.removeCallbacksAndMessages(null)
+                  controller?.release()
+                  controller = null
+                  instance = null
+              }
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  cleanup()
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  cleanup()
+                  super.onDestroy()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (controller == null || event == null) return
+                  val t = event.eventType
+                  if (t == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                      t == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                      t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                  ) {
+                      hd.removeCallbacks(dockR)
+                      hd.postDelayed(dockR, 150)
+                  }
+              }
+
+              // कीबोर्ड उघडा असेल तर बबल टाईप बॉक्सच्या (किंवा कीबोर्डच्या) वरच्या बाजूला; नाहीतर आपल्या जागी
+              private fun updateDock() {
+                  val c = controller ?: return
+                  var kbTop = -1
+                  try {
+                      for (w in windows) {
+                          if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                              val r = Rect()
+                              w.getBoundsInScreen(r)
+                              if (r.height() > 0) kbTop = r.top
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  if (kbTop < 0) {
+                      c.undock()
+                      return
+                  }
+                  var top = kbTop
+                  try {
+                      val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                      if (f != null && f.isEditable) {
+                          val r = Rect()
+                          f.getBoundsInScreen(r)
+                          if (r.top > 0 && r.top < top) top = r.top
+                      }
+                  } catch (e: Exception) {
+                  }
+                  c.dockAbove(top)
+              }
+
+              override fun onInterrupt() {}
+
+              fun insertText(text: String): Boolean {
+                  try {
+                      val root = rootInActiveWindow ?: return false
+                      var node: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                      if (node == null || !node.isEditable) {
+                          node = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                      }
+                      if (node == null || !node.isEditable) return false
+
+                      val cur: CharSequence? = if (node.isShowingHintText) "" else node.text
+                      val s = cur?.toString() ?: ""
+                      var a = node.textSelectionStart
+                      var b = node.textSelectionEnd
+                      if (a < 0 || b < 0 || a > s.length || b > s.length) {
+                          a = s.length
+                          b = s.length
+                      }
+                      if (a > b) {
+                          val t = a
+                          a = b
+                          b = t
+                      }
+                      val add = "$text "
+                      val ns = s.substring(0, a) + add + s.substring(b)
+
+                      val args = Bundle()
+                      args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, ns)
+                      var ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                      if (ok) {
+                          val pos = a + add.length
+                          val sel = Bundle()
+                          sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, pos)
+                          sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, pos)
+                          node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+                      } else {
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("Only Speak", add))
+                          ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                      }
+                      return ok
+                  } catch (e: Exception) {
+                      return false
+                  }
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/BubbleView.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.Manifest
+          import android.animation.ValueAnimator
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.content.pm.ServiceInfo
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.PixelFormat
+          import android.graphics.RectF
+          import android.graphics.drawable.Icon
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.provider.Settings
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewConfiguration
+          import android.view.WindowManager
+          import android.widget.TextView
+
+          // गोलसर चौकोनी बबल: गडद निळा मागचा रंग, चमकणारी आकाशी बॉर्डर, पांढरं माईक चिन्ह
+          class BubbleView(ctx: Context) : View(ctx) {
+              var mode = 0        // 0 थांबलेला, 1 ऐकतोय, 2 प्रक्रिया सुरू
+              var level = 0f      // 0..1 आवाजाची पातळी
+              private var phase = 0f
+              private val d = ctx.resources.displayMetrics.density
+              private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val stroke = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var anim: ValueAnimator? = null
+
+              init {
+                  setLayerType(LAYER_TYPE_SOFTWARE, null)
+                  fill.style = Paint.Style.FILL
+                  fill.color = Color.parseColor("#243B5A")
+                  stroke.style = Paint.Style.STROKE
+                  stroke.strokeWidth = 2.5f * d
+                  ink.color = Color.WHITE
+                  ink.strokeCap = Paint.Cap.ROUND
+              }
+
+              override fun onAttachedToWindow() {
+                  super.onAttachedToWindow()
+                  val a = ValueAnimator.ofFloat(0f, 1f)
+                  a.duration = 1400L
+                  a.repeatCount = ValueAnimator.INFINITE
+                  a.repeatMode = ValueAnimator.REVERSE
+                  a.addUpdateListener {
+                      phase = it.animatedValue as Float
+                      this@BubbleView.invalidate()
+                  }
+                  anim = a
+                  a.start()
+              }
+
+              override fun onDetachedFromWindow() {
+                  anim?.cancel()
+                  anim = null
+                  super.onDetachedFromWindow()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  super.onDraw(canvas)
+                  val pad = 12f * d
+                  val box = width - 2f * pad
+                  if (box <= 0f) return
+                  val blue = Color.parseColor("#4FC3F7")
+                  val green = Color.parseColor("#66BB6A")
+                  val orange = Color.parseColor("#FFB300")
+                  val colr: Int
+                  val r: Float
+                  when (mode) {
+                      1 -> {
+                          colr = blendCol(blue, green, phase)
+                          r = (5f + 4f * phase + 2f * level.coerceIn(0f, 1f)) * d
+                      }
+                      2 -> {
+                          colr = orange
+                          r = (3f + 4f * phase) * d
+                      }
+                      else -> {
+                          colr = blue
+                          r = (3f + 4f * phase) * d
+                      }
+                  }
+                  val rect = RectF(pad, pad, pad + box, pad + box)
+                  canvas.drawRoundRect(rect, 14f * d, 14f * d, fill)
+                  stroke.color = colr
+                  stroke.setShadowLayer(r, 0f, 0f, colr)
+                  canvas.drawRoundRect(rect, 14f * d, 14f * d, stroke)
+                  canvas.drawRoundRect(rect, 14f * d, 14f * d, stroke)
+
+                  // माईक चिन्ह (५० x ५० च्या जागेत)
+                  val s = box / 50f
+                  canvas.save()
+                  canvas.translate(pad, pad)
+                  canvas.scale(s, s)
+                  ink.alpha = if (mode == 2) 140 else 255
+                  ink.style = Paint.Style.FILL
+                  canvas.drawRoundRect(RectF(20.5f, 11f, 29.5f, 28f), 4.5f, 4.5f, ink)
+                  ink.style = Paint.Style.STROKE
+                  ink.strokeWidth = 2.2f
+                  canvas.drawArc(RectF(16f, 16f, 34f, 34f), 0f, 180f, false, ink)
+                  canvas.drawLine(25f, 34f, 25f, 39f, ink)
+                  canvas.drawLine(20f, 39f, 30f, 39f, ink)
+                  canvas.restore()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/BubbleController.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.Manifest
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.DisplayMetrics
+          import android.graphics.PixelFormat
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewConfiguration
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          // Accessibility सेवेत चालणारा बबल: रिस्टार्टनंतर आपोआप येतो, कीबोर्ड/टाईप बॉक्सजवळ सरकतो
+          class BubbleController(private val ctx: Context) {
+
+              private val h = Handler(Looper.getMainLooper())
+              private val hh = Handler(Looper.getMainLooper())
+              private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+              private var bubble: BubbleView? = null
+              private var panel: TextView? = null
+              private lateinit var bLp: WindowManager.LayoutParams
+              private lateinit var pLp: WindowManager.LayoutParams
+              private var panelOn = false
+              private val lph = Handler(Looper.getMainLooper())
+              private var menu: LinearLayout? = null
+              private lateinit var mLp: WindowManager.LayoutParams
+              private var menuOn = false
+              private var homeX = 0
+              private var homeY = 0
+              private var dockTop = -1
+              private var dragged = false
+
+              private var recognizer: SpeechRecognizer? = null
+              private var state = 0   // 0 थांबलेला, 1 ऐकतोय, 2 संपवतोय
+              private var acc = ""
+              private var partial = ""
+              private var errCount = 0
+
+              private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+              private fun prefs() = ctx.getSharedPreferences("bola", Context.MODE_PRIVATE)
+
+              @Suppress("DEPRECATION")
+              private fun screen(): IntArray {
+                  val dm = DisplayMetrics()
+                  wm.defaultDisplay.getRealMetrics(dm)
+                  return intArrayOf(dm.widthPixels, dm.heightPixels)
+              }
+
+              fun isShown(): Boolean = bubble != null
+
+              // ---------- बबल दाखवणे / लपवणे ----------
+
+              fun show() {
+                  if (bubble != null) return
+                  val sc = screen()
+                  val size = dp(74)
+                  homeX = prefs().getInt("bx", sc[0] - size + dp(8))
+                  homeY = prefs().getInt("by", sc[1] / 2)
+                  val v = BubbleView(ctx)
+                  val lp = WindowManager.LayoutParams(
+                      size, size,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  bLp = lp
+                  applyPos(false)
+
+                  val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+                  v.setOnTouchListener(object : View.OnTouchListener {
+                      var sx = 0f
+                      var sy = 0f
+                      var ox = 0
+                      var oy = 0
+                      var moved = false
+                      var longFired = false
+
+                      override fun onTouch(view: View, e: MotionEvent): Boolean {
+                          if (e.action == MotionEvent.ACTION_DOWN) {
+                              sx = e.rawX
+                              sy = e.rawY
+                              ox = bLp.x
+                              oy = bLp.y
+                              moved = false
+                              longFired = false
+                              hideMenu()
+                              lph.removeCallbacksAndMessages(null)
+                              lph.postDelayed({
+                                  if (!moved) {
+                                      longFired = true
+                                      showMenu()
+                                  }
+                              }, 600)
+                              return true
+                          }
+                          if (e.action == MotionEvent.ACTION_MOVE) {
+                              val dx = (e.rawX - sx).toInt()
+                              val dy = (e.rawY - sy).toInt()
+                              if (!moved && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved = true
+                              if (moved) {
+                                  lph.removeCallbacksAndMessages(null)
+                                  dragged = true
+                                  homeX = ox + dx
+                                  homeY = oy + dy
+                                  applyPos(true)
+                              }
+                              return true
+                          }
+                          if (e.action == MotionEvent.ACTION_UP) {
+                              lph.removeCallbacksAndMessages(null)
+                              if (longFired) return true
+                              if (!moved) {
+                                  toggle()
+                              } else {
+                                  val sc2 = screen()
+                                  val centre = homeX + dp(37)
+                                  homeX = if (centre < sc2[0] / 2) -dp(8) else sc2[0] - dp(74) + dp(8)
+                                  applyPos(true)
+                                  prefs().edit().putInt("bx", homeX).putInt("by", homeY).apply()
+                              }
+                              return true
+                          }
+                          return false
+                      }
+                  })
+                  try {
+                      wm.addView(v, lp)
+                  } catch (e: Exception) {
+                      return
+                  }
+                  bubble = v
+
+                  val t = TextView(ctx)
+                  t.textSize = 15f
+                  t.setTextColor(Color.WHITE)
+                  t.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  t.background = roundBox(col("#F2202428"), col("#4FC3F7"), dp(12).toFloat(), dp(2))
+                  t.maxLines = 5
+                  panel = t
+                  val plp = WindowManager.LayoutParams(
+                      dp(230), WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  plp.gravity = Gravity.TOP or Gravity.START
+                  pLp = plp
+
+                  val m = LinearLayout(ctx)
+                  m.orientation = LinearLayout.VERTICAL
+                  m.setPadding(dp(6), dp(6), dp(6), dp(6))
+                  m.background = roundBox(col("#F2202428"), col("#4FC3F7"), dp(12).toFloat(), dp(2))
+                  m.addView(menuItem("💳 पेमेंटसाठी बंद करा") { BolaAccess.instance?.pauseForPayment() })
+                  m.addView(menuItem("⚙ Only Speak ॲप उघडा") { openApp() })
+                  m.setOnTouchListener { _, ev ->
+                      if (ev.action == MotionEvent.ACTION_OUTSIDE) hideMenu()
+                      false
+                  }
+                  menu = m
+                  val mlp = WindowManager.LayoutParams(
+                      dp(230), WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  mlp.gravity = Gravity.TOP or Gravity.START
+                  mLp = mlp
+              }
+
+              private fun menuItem(label: String, click: () -> Unit): TextView {
+                  val t = TextView(ctx)
+                  t.text = label
+                  t.textSize = 15f
+                  t.setTextColor(Color.WHITE)
+                  t.setPadding(dp(12), dp(10), dp(12), dp(10))
+                  t.setOnClickListener {
+                      hideMenu()
+                      click()
+                  }
+                  return t
+              }
+
+              private fun showMenu() {
+                  val m = menu ?: return
+                  hidePanel()
+                  val sc = screen()
+                  val w = dp(230)
+                  m.measure(
+                      View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                      View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                  )
+                  val mh = m.measuredHeight
+                  var y = bLp.y + dp(12) - mh - dp(6)
+                  if (y < dp(24)) y = bLp.y + dp(74) - dp(12) + dp(6)
+                  mLp.x = (bLp.x + dp(37) - w / 2).coerceIn(dp(6), sc[0] - w - dp(6))
+                  mLp.y = y
+                  try {
+                      if (!menuOn) {
+                          wm.addView(m, mLp)
+                          menuOn = true
+                      } else {
+                          wm.updateViewLayout(m, mLp)
+                      }
+                  } catch (e: Exception) {
+                  }
+                  lph.postDelayed({ hideMenu() }, 6000)
+              }
+
+              private fun hideMenu() {
+                  val m = menu ?: return
+                  if (menuOn) {
+                      try {
+                          wm.removeView(m)
+                      } catch (e: Exception) {
+                      }
+                      menuOn = false
+                  }
+              }
+
+              fun release() {
+                  h.removeCallbacksAndMessages(null)
+                  hh.removeCallbacksAndMessages(null)
+                  lph.removeCallbacksAndMessages(null)
+                  hideMenu()
+                  micStop()
+                  try {
+                      recognizer?.destroy()
+                  } catch (e: Exception) {
+                  }
+                  recognizer = null
+                  state = 0
+                  hidePanel()
+                  bubble?.let {
+                      try {
+                          wm.removeView(it)
+                      } catch (e: Exception) {
+                      }
+                  }
+                  bubble = null
+              }
+
+              // ---------- टाईप बॉक्स / कीबोर्डजवळ सरकणे ----------
+
+              fun dockAbove(top: Int) {
+                  if (bubble == null || dragged) return
+                  if (dockTop == top) return
+                  dockTop = top
+                  applyPos(true)
+              }
+
+              fun undock() {
+                  dragged = false
+                  if (bubble == null || dockTop < 0) return
+                  dockTop = -1
+                  applyPos(true)
+              }
+
+              private fun applyPos(update: Boolean) {
+                  if (!::bLp.isInitialized) return
+                  val sc = screen()
+                  val size = dp(74)
+                  val pad = dp(12)
+                  bLp.x = homeX.coerceIn(-pad, sc[0] - size + pad)
+                  val y = if (dockTop >= 0 && !dragged) dockTop - dp(66) else homeY
+                  bLp.y = y.coerceIn(0, sc[1] - size)
+                  if (update) {
+                      bubble?.let {
+                          try {
+                              wm.updateViewLayout(it, bLp)
+                          } catch (e: Exception) {
+                          }
+                      }
+                      updatePanelPos()
+                  }
+              }
+
+              private fun placePanel() {
+                  val t = panel ?: return
+                  val sc = screen()
+                  val w = dp(230)
+                  t.measure(
+                      View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                      View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                  )
+                  val ph = t.measuredHeight
+                  var y = bLp.y + dp(12) - ph - dp(6)
+                  if (y < dp(24)) y = bLp.y + dp(74) - dp(12) + dp(6)
+                  var x = bLp.x + dp(37) - w / 2
+                  x = x.coerceIn(dp(6), sc[0] - w - dp(6))
+                  pLp.x = x
+                  pLp.y = y
+              }
+
+              private fun updatePanelPos() {
+                  val t = panel ?: return
+                  if (!panelOn) return
+                  placePanel()
+                  try {
+                      wm.updateViewLayout(t, pLp)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun showPanel(msg: String) {
+                  val t = panel ?: return
+                  if (msg.isEmpty()) {
+                      hidePanel()
+                      return
+                  }
+                  t.text = if (msg.length > 160) "…" + msg.takeLast(160) else msg
+                  placePanel()
+                  try {
+                      if (!panelOn) {
+                          wm.addView(t, pLp)
+                          panelOn = true
+                      } else {
+                          wm.updateViewLayout(t, pLp)
+                      }
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun hidePanel() {
+                  val t = panel ?: return
+                  if (panelOn) {
+                      try {
+                          wm.removeView(t)
+                      } catch (e: Exception) {
+                      }
+                      panelOn = false
+                  }
+              }
+
+              private fun msg(text: String, ms: Long) {
+                  hh.removeCallbacksAndMessages(null)
+                  showPanel(text)
+                  hh.postDelayed({ hidePanel() }, ms)
+              }
+
+              private fun setMode(m: Int) {
+                  bubble?.mode = m
+                  bubble?.invalidate()
+              }
+
+              private fun openApp() {
+                  val i = Intent(ctx, MainActivity::class.java)
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      ctx.startActivity(i)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun micStop() {
+                  MicService.stop(ctx)
+              }
+
+              // ---------- रेकॉर्डिंग ----------
+
+              private fun langIdx(): Int = prefs().getInt("lang", 0).coerceIn(0, Ai.langCodes.size - 1)
+              private fun outMode(): Int = prefs().getInt("out", 0)
+              private fun tone(): Int = prefs().getInt("tone", 0)
+              private fun needsAi(): Boolean = outMode() != 0 || tone() != 0
+
+              private fun join(a: String, b: String): String =
+                  if (a.isBlank()) b.trim() else if (b.isBlank()) a.trim() else a.trim() + " " + b.trim()
+
+              private fun toggle() {
+                  if (state == 0) startRec() else if (state == 1) stopRec()
+              }
+
+              private fun showLive() {
+                  val shown = join(acc, partial)
+                  showPanel(if (shown.isEmpty()) "🎤 बोला…" else shown)
+              }
+
+              private fun startRec() {
+                  hh.removeCallbacksAndMessages(null)
+                  if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      msg("माईक परवानगी द्या…", 3000)
+                      openApp()
+                      return
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+                      msg("या फोनवर बोलणं ओळखणारी सेवा (Google ॲप) सापडली नाही", 4000)
+                      return
+                  }
+                  acc = ""
+                  partial = ""
+                  errCount = 0
+                  state = 1
+                  setMode(1)
+                  showPanel("🎤 बोला…")
+                  MicService.start(ctx)
+                  h.postDelayed({ listenOnce() }, 250)
+              }
+
+              private fun listenOnce() {
+                  if (state != 1) return
+                  try {
+                      if (recognizer == null) {
+                          recognizer = SpeechRecognizer.createSpeechRecognizer(ctx)
+                          recognizer!!.setRecognitionListener(listener)
+                      }
+                      val code = Ai.langCodes[langIdx()]
+                      val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, code)
+                      i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                      i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
+                      recognizer!!.startListening(i)
+                  } catch (e: Exception) {
+                      fail("त्रुटी: " + e.message)
+                  }
+              }
+
+              private fun stopRec() {
+                  state = 2
+                  setMode(2)
+                  try {
+                      recognizer?.stopListening()
+                  } catch (e: Exception) {
+                  }
+                  h.postDelayed({ if (state == 2) finish() }, 1800)
+              }
+
+              private fun fail(m: String) {
+                  state = 0
+                  h.removeCallbacksAndMessages(null)
+                  try {
+                      recognizer?.cancel()
+                  } catch (e: Exception) {
+                  }
+                  micStop()
+                  setMode(0)
+                  msg(m, 4000)
+              }
+
+              private fun finish() {
+                  if (state == 0) return
+                  state = 0
+                  h.removeCallbacksAndMessages(null)
+                  try {
+                      recognizer?.cancel()
+                  } catch (e: Exception) {
+                  }
+                  micStop()
+                  val text = join(acc, partial)
+                  acc = ""
+                  partial = ""
+                  if (text.isEmpty()) {
+                      setMode(0)
+                      hidePanel()
+                      return
+                  }
+                  if (!needsAi()) {
+                      setMode(0)
+                      deliver(text)
+                  } else {
+                      setMode(2)
+                      callGemini(text)
+                  }
+              }
+
+              private fun deliver(text: String) {
+                  val ok = BolaAccess.instance?.insertText(text) ?: false
+                  if (ok) {
+                      hidePanel()
+                  } else {
+                      try {
+                          val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("Only Speak", text))
+                      } catch (e: Exception) {
+                      }
+                      msg("⚠️ इथे टाइप करता आलं नाही — मजकूर कॉपी केला, पेस्ट करा", 4000)
+                  }
+              }
+
+              private fun callGemini(text: String) {
+                  val key = prefs().getString("key", "").orEmpty()
+                  val model = prefs().getString("model", "gemini-flash-lite-latest").orEmpty().ifEmpty { "gemini-flash-lite-latest" }
+                  if (key.isBlank()) {
+                      setMode(0)
+                      deliver(text)
+                      return
+                  }
+                  showPanel("⏳ $text")
+                  val prompt = Ai.prompt(text, langIdx(), outMode(), tone())
+                  Thread {
+                      var r: String? = null
+                      try {
+                          r = Ai.call(key, model, prompt)
+                      } catch (e: Exception) {
+                      }
+                      val res: String? = r
+                      h.post {
+                          setMode(0)
+                          if (res.isNullOrBlank()) deliver(text) else deliver(res.trim())
+                      }
+                  }.start()
+              }
+
+              private val listener = object : RecognitionListener {
+                  override fun onReadyForSpeech(params: Bundle?) {}
+                  override fun onBeginningOfSpeech() {}
+                  override fun onBufferReceived(buffer: ByteArray?) {}
+                  override fun onEndOfSpeech() {}
+                  override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                  override fun onRmsChanged(rmsdB: Float) {
+                      if (state != 1) return
+                      val v = if (rmsdB < 0f) 0f else if (rmsdB > 10f) 10f else rmsdB
+                      bubble?.level = v / 10f
+                  }
+
+                  override fun onPartialResults(partialResults: Bundle?) {
+                      val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                      partial = t
+                      showLive()
+                  }
+
+                  override fun onResults(results: Bundle?) {
+                      val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                      partial = ""
+                      if (t.isNotBlank()) {
+                          acc = join(acc, t)
+                          errCount = 0
+                      }
+                      showLive()
+                      if (state == 1) {
+                          h.postDelayed({ listenOnce() }, 120)
+                      } else if (state == 2) {
+                          finish()
+                      }
+                  }
+
+                  override fun onError(error: Int) {
+                      if (partial.isNotBlank()) {
+                          acc = join(acc, partial)
+                          partial = ""
+                      }
+                      if (state == 2) {
+                          finish()
+                          return
+                      }
+                      if (state != 1) return
+                      errCount++
+                      when (error) {
+                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("माईक परवानगी नाही")
+                          SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                              if (errCount > 8) stopRec() else h.postDelayed({ listenOnce() }, 150)
+                          }
+                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                              try {
+                                  recognizer?.cancel()
+                              } catch (e: Exception) {
+                              }
+                              h.postDelayed({ listenOnce() }, 400)
+                          }
+                          else -> {
+                              if (errCount > 4) fail("बोलणं ओळखता आलं नाही (error $error). इंटरनेट आणि Google ॲप तपासा")
+                              else h.postDelayed({ listenOnce() }, 400)
+                          }
+                      }
+                  }
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/AdSync.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.content.Context
+          import android.util.Base64
+          import org.json.JSONObject
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          // Firebase वरून जाहिरात घेऊन फोनमध्ये सेव्ह करते; इंटरनेट नसेल तर शेवटची सेव्ह केलेली जाहिरात दिसते
+          object AdSync {
+              const val DB = "https://avs-classes-50f74-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+              fun sync(ctx: Context, changed: () -> Unit) {
+                  val p = ctx.getSharedPreferences("bola", Context.MODE_PRIVATE)
+                  val now = System.currentTimeMillis()
+                  if (now - p.getLong("ad_sync_t", 0L) < 60000L) return
+                  p.edit().putLong("ad_sync_t", now).apply()
+                  Thread {
+                      try {
+                          val c = URL(DB + "/onlyspeak/ad/content.json").openConnection() as HttpURLConnection
+                          c.connectTimeout = 8000
+                          c.readTimeout = 8000
+                          if (c.responseCode !in 200..299) return@Thread
+                          val raw = c.inputStream.bufferedReader().use { it.readText() }.trim()
+                          if (raw.isEmpty() || raw == "null") return@Thread
+                          if (raw == p.getString("ad_raw", "")) return@Thread
+                          val j = JSONObject(raw)
+                          val e = p.edit()
+                          e.putString("ad1", j.optString("a1", ""))
+                          e.putString("ad2", j.optString("a2", ""))
+                          e.putString("ad3", j.optString("a3", ""))
+                          e.putInt("ad_scheme", j.optInt("scheme", 0))
+                          e.putInt("ad_lines", j.optInt("lines", 2))
+                          val logo = j.optString("logo", "")
+                          val f = File(ctx.filesDir, "ad_logo.png")
+                          if (logo.isEmpty()) {
+                              f.delete()
+                          } else {
+                              f.writeBytes(Base64.decode(logo, Base64.DEFAULT))
+                          }
+                          e.putString("ad_raw", raw)
+                          e.apply()
+                          changed()
+                      } catch (ex: Exception) {
+                      }
+                  }.start()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/MicService.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.os.Build
+          import android.os.IBinder
+
+          // बोलताना फक्त माईकला "foreground" दर्जा देणारी छोटी सेवा (बबल दाबल्यावर सुरू, संपल्यावर बंद)
+          class MicService : Service() {
+
+              companion object {
+                  fun start(ctx: Context): Boolean {
+                      return try {
+                          ctx.startForegroundService(Intent(ctx, MicService::class.java))
+                          true
+                      } catch (e: Exception) {
+                          false
+                      }
+                  }
+
+                  fun stop(ctx: Context) {
+                      try {
+                          ctx.stopService(Intent(ctx, MicService::class.java))
+                      } catch (e: Exception) {
+                      }
+                  }
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  try {
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(NotificationChannel("mic", "Only Speak माईक", NotificationManager.IMPORTANCE_LOW))
+                      val n = Notification.Builder(this, "mic")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setContentTitle("Only Speak ऐकत आहे")
+                          .setOngoing(true)
+                          .build()
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          startForeground(12, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                      } else {
+                          startForeground(12, n)
+                      }
+                  } catch (e: Exception) {
+                      stopSelf()
+                  }
+                  return START_NOT_STICKY
               }
           }
           BOLA_EOF
