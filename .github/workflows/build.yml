@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.bolalikhi.app'
                   minSdk 26
                   targetSdk 34
-                  versionCode 3
-                  versionName '1.2'
+                  versionCode 6
+                  versionName '1.5'
               }
 
               compileOptions {
@@ -101,6 +101,13 @@ jobs:
                           android:name="android.view.im"
                           android:resource="@xml/method" />
                   </service>
+
+                  <activity
+                      android:name=".PickerActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
                   <service
                       android:name=".MicService"
@@ -382,7 +389,7 @@ jobs:
 
                   card(root, "#00897B", "४) हा कीबोर्ड निवडा",
                       "कोणत्याही ॲपमध्ये टायपिंग बॉक्स उघडा आणि \"Only Speak\" निवडा. " +
-                          "सामान्य टायपिंगसाठी पट्टीतील ⌨ बटण दाबून जुना कीबोर्ड परत घ्या.",
+                          "या कीबोर्डमध्ये मराठी आणि English अक्षरंही आहेत, म्हणून जुन्या कीबोर्डवर जायची गरज नाही. ⌨ बटण दाबलं तर जुना कीबोर्ड परत येतो.",
                       "कीबोर्ड निवडा") {
                       val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                       imm.showInputMethodPicker()
@@ -668,6 +675,8 @@ jobs:
           import android.text.TextUtils
           import android.text.method.ScrollingMovementMethod
           import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.MotionEvent
           import android.view.View
           import android.view.inputmethod.EditorInfo
           import android.view.inputmethod.InputMethodManager
@@ -722,6 +731,44 @@ jobs:
               private lateinit var micTv: TextView
               private lateinit var ring: View
               private lateinit var adBox: GlowFrame
+
+              // ---------- अक्षरांचा कीबोर्ड ----------
+              private lateinit var kbPanel: LinearLayout
+              private lateinit var kbToggle: TextView
+              private var kbLang = 0        // 0 मराठी, 1 English
+              private var kbPage = 0        // मराठी: 0 व्यंजन, 1 स्वर/मात्रा
+              private var kbNum = false     // आकडे / चिन्हं
+              private var shiftOn = false
+
+              private val mrP0 = listOf(
+                  listOf("क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ"),
+                  listOf("ट", "ठ", "ड", "ढ", "ण", "त", "थ", "द", "ध", "न"),
+                  listOf("प", "फ", "ब", "भ", "म", "य", "र", "ल", "व", "श"),
+                  listOf("ष", "स", "ह", "ळ", "क्ष", "ज्ञ", "श्र")
+              )
+              private val mrP1 = listOf(
+                  listOf("अ", "आ", "इ", "ई", "उ", "ऊ", "ऋ", "ए", "ऐ", "ओ"),
+                  listOf("औ", "अं", "अः", "ॲ", "ऑ", "ॐ"),
+                  listOf("ा", "ि", "ी", "ु", "ू", "ृ", "े", "ै", "ो", "ौ"),
+                  listOf("ं", "ः", "ँ", "्", "़", "ॅ", "ॉ", "।")
+              )
+              private val enRows = listOf(
+                  listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
+                  listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"),
+                  listOf("z", "x", "c", "v", "b", "n", "m")
+              )
+              private val numRows = listOf(
+                  listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
+                  listOf("०", "१", "२", "३", "४", "५", "६", "७", "८", "९"),
+                  listOf("@", "#", "₹", "%", "&", "-", "+", "(", ")", "/"),
+                  listOf("!", "?", ":", ";", "\"", "'", "_", "=", "*")
+              )
+              private val delRun = object : Runnable {
+                  override fun run() {
+                      backspace()
+                      h.postDelayed(this, 60)
+                  }
+              }
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -821,11 +868,43 @@ jobs:
                   row2.addView(sideBtn("⌫", "#E53935") { backspace() })
                   row2.addView(sideBtn("⌨", "#00897B") { switchKb() })
 
+              kbToggle = sideBtn("▾", "#8E9AAF") { toggleKb() }
+                  row2.addView(kbToggle)
+
+                  kbPanel = LinearLayout(this)
+                  kbPanel.orientation = LinearLayout.VERTICAL
+                  val lpK = LinearLayout.LayoutParams(-1, -2)
+                  lpK.topMargin = dp(6)
+                  root.addView(kbPanel, lpK)
+                  kbLang = prefs().getInt("kb_lang", 0).coerceIn(0, 1)
+                  buildKeys()
+                  val kbOpen = prefs().getBoolean("kb_open", true)
+                  kbPanel.visibility = if (kbOpen) View.VISIBLE else View.GONE
+                  kbToggle.text = if (kbOpen) "▾" else "▴"
+
                   updateMicUi()
                   refreshChips()
                   return root
               }
 
+              private var adBlink: ValueAnimator? = null
+
+              private fun startBlink() {
+                  adBlink?.cancel()
+                  val a = ValueAnimator.ofFloat(1f, 0.4f)
+                  a.duration = 1000
+                  a.repeatMode = ValueAnimator.REVERSE
+                  a.repeatCount = ValueAnimator.INFINITE
+                  a.addUpdateListener { adBox.alpha = it.animatedValue as Float }
+                  adBlink = a
+                  a.start()
+              }
+
+              private fun stopBlink() {
+                  adBlink?.cancel()
+                  adBlink = null
+                  if (::adBox.isInitialized) adBox.alpha = 1f
+              }
               private fun refreshAd() {
                   val p = prefs()
                   val list = ArrayList<String>()
@@ -842,12 +921,14 @@ jobs:
                       adTv.visibility = View.GONE
                       adBox.visibility = View.GONE
                       adBox.stopGlow()
+                      stopBlink()
                       return
                   }
                   adTv.visibility = View.VISIBLE
                   adBox.visibility = View.VISIBLE
                   applyAdStyle(this, adTv, list[0], p.getInt("ad_scheme", 0), p.getInt("ad_lines", 2))
                   adBox.startGlow()
+                  startBlink()
                   if (list.size > 1) adH.postDelayed(adRot, 6000)
               }
 
@@ -929,6 +1010,116 @@ jobs:
                   }
               }
 
+              
+              private fun keyLabel(k: String): String {
+                  if (k.length == 1 && "ािीुूृॄेैोौंःँ़्ॅॉ".indexOf(k[0]) >= 0) return "\u25CC" + k
+                  return k
+              }
+
+              private fun keyView(label: String, w: Float, color: String, click: () -> Unit): TextView {
+                  val t = TextView(this)
+                  t.text = label
+                  t.textSize = 18f
+                  t.gravity = Gravity.CENTER
+                  t.setTextColor(Color.WHITE)
+                  t.background = roundBox(col(color), col("#242A30"), dp(8).toFloat(), dp(1))
+                  t.setOnClickListener {
+                      it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                      click()
+                  }
+                  val lp = LinearLayout.LayoutParams(0, -1, w)
+                  lp.setMargins(dp(2), dp(2), dp(2), dp(2))
+                  t.layoutParams = lp
+                  return t
+              }
+
+              private fun backKey(): TextView {
+                  val t = keyView("⌫", 1.4f, "#6B3A3A") { }
+                  t.setOnTouchListener { _, e ->
+                      if (e.action == MotionEvent.ACTION_DOWN) {
+                          backspace()
+                          h.postDelayed(delRun, 400)
+                      } else if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) {
+                          h.removeCallbacks(delRun)
+                      }
+                      true
+                  }
+                  return t
+              }
+
+              private fun buildKeys() {
+                  kbPanel.removeAllViews()
+                  val rows: List<List<String>> = if (kbNum) numRows else if (kbLang == 0) (if (kbPage == 0) mrP0 else mrP1) else enRows
+                  rows.forEachIndexed { ri, keys ->
+                      val line = LinearLayout(this)
+                      line.orientation = LinearLayout.HORIZONTAL
+                      val last = ri == rows.size - 1
+                      if (last && !kbNum) {
+                          val pk = if (kbLang == 0) (if (kbPage == 0) "स्वर" else "क ख") else (if (shiftOn) "⬆" else "⇧")
+                          line.addView(keyView(pk, 1.4f, "#4A5560") {
+                              if (kbLang == 0) kbPage = 1 - kbPage else shiftOn = !shiftOn
+                              buildKeys()
+                          })
+                      }
+                      keys.forEach { k ->
+                          val shown = if (kbLang == 1 && !kbNum && shiftOn) k.uppercase() else k
+                          line.addView(keyView(keyLabel(shown), 1f, "#3B444E") { typeKey(shown) })
+                      }
+                      if (last) line.addView(backKey())
+                      kbPanel.addView(line, LinearLayout.LayoutParams(-1, dp(42)))
+                  }
+                  val bl = LinearLayout(this)
+                  bl.orientation = LinearLayout.HORIZONTAL
+                  val numLabel = if (kbNum) (if (kbLang == 0) "अआ" else "ABC") else "१२३"
+                  bl.addView(keyView(numLabel, 1.3f, "#4A5560") {
+                      kbNum = !kbNum
+                      buildKeys()
+                  })
+                  bl.addView(keyView(if (kbLang == 0) "EN" else "मर", 1.3f, "#4A5560") {
+                      kbLang = 1 - kbLang
+                      kbPage = 0
+                      kbNum = false
+                      shiftOn = false
+                      prefs().edit().putInt("kb_lang", kbLang).apply()
+                      buildKeys()
+                  })
+                  bl.addView(keyView(",", 0.8f, "#3B444E") { typeKey(",") })
+                  bl.addView(keyView(if (kbLang == 0) "मराठी" else "English", 4f, "#3B444E") { typeKey(" ") })
+                  bl.addView(keyView(".", 0.8f, "#3B444E") { typeKey(".") })
+                  bl.addView(keyView("⏎", 1.3f, "#1E88E5") { enterKey() })
+                  kbPanel.addView(bl, LinearLayout.LayoutParams(-1, dp(42)))
+              }
+
+              private fun typeKey(text: String) {
+                  if (state != 0) return
+                  val ic = currentInputConnection ?: return
+                  ic.commitText(text, 1)
+                  if (shiftOn) {
+                      shiftOn = false
+                      buildKeys()
+                  }
+              }
+
+              private fun enterKey() {
+                  if (state != 0) return
+                  val ic = currentInputConnection ?: return
+                  val ei = currentInputEditorInfo
+                  val act = if (ei != null) (ei.imeOptions and EditorInfo.IME_MASK_ACTION) else 0
+                  val noAct = ei != null && (ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+                  if (!noAct && act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED) {
+                      ic.performEditorAction(act)
+                  } else {
+                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                      ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                  }
+              }
+
+              private fun toggleKb() {
+                  val open = kbPanel.visibility != View.VISIBLE
+                  kbPanel.visibility = if (open) View.VISIBLE else View.GONE
+                  kbToggle.text = if (open) "▾" else "▴"
+                  prefs().edit().putBoolean("kb_open", open).apply()
+              }
               // ---------- बटणं ----------
 
               private fun backspace() {
@@ -1223,6 +1414,7 @@ jobs:
               override fun onFinishInputView(finishingInput: Boolean) {
                   super.onFinishInputView(finishingInput)
                   if (::adBox.isInitialized) adBox.stopGlow()
+                  stopBlink()
                   adH.removeCallbacksAndMessages(null)
                   if (state != 0) {
                       state = 0
@@ -1875,6 +2067,7 @@ jobs:
                   m.setPadding(dp(6), dp(6), dp(6), dp(6))
                   m.background = roundBox(col("#F2202428"), col("#4FC3F7"), dp(12).toFloat(), dp(2))
                   m.addView(menuItem("💳 पेमेंटसाठी बंद करा") { BolaAccess.instance?.pauseForPayment() })
+                  m.addView(menuItem("⌨ कीबोर्ड बदला") { openPicker() })
                   m.addView(menuItem("⚙ Only Speak ॲप उघडा") { openApp() })
                   m.setOnTouchListener { _, ev ->
                       if (ev.action == MotionEvent.ACTION_OUTSIDE) hideMenu()
@@ -2067,6 +2260,15 @@ jobs:
               private fun setMode(m: Int) {
                   bubble?.mode = m
                   bubble?.invalidate()
+              }
+
+              private fun openPicker() {
+                  val i = Intent(ctx, PickerActivity::class.java)
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      ctx.startActivity(i)
+                  } catch (e: Exception) {
+                  }
               }
 
               private fun openApp() {
@@ -2342,6 +2544,35 @@ jobs:
                       } catch (ex: Exception) {
                       }
                   }.start()
+              }
+          }
+          BOLA_EOF
+          cat > src/main/java/com/bolalikhi/app/PickerActivity.kt <<'BOLA_EOF'
+          package com.bolalikhi.app
+
+          import android.app.Activity
+          import android.content.Context
+          import android.os.Bundle
+          import android.view.inputmethod.InputMethodManager
+
+          // पारदर्शक स्क्रीन: कीबोर्ड निवडण्याची यादी दाखवून लगेच बंद होते
+          class PickerActivity : Activity() {
+              private var shown = false
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus && !shown) {
+                      shown = true
+                      window.decorView.postDelayed({
+                          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                          imm.showInputMethodPicker()
+                          window.decorView.postDelayed({ finish() }, 400)
+                      }, 150)
+                  }
               }
           }
           BOLA_EOF
